@@ -2,6 +2,8 @@ package com.dependencyx.backend.service;
 
 import com.dependencyx.backend.model.DependencyStatus;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestTemplate;
 
 import java.util.Optional;
@@ -9,10 +11,14 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withServerError;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
 class VersionCheckerTest {
 
-    private final VersionChecker checker = new VersionChecker(new RestTemplate());
+    private static final String REPOSITORY = "https://repo.example/maven2";
+    private final VersionChecker checker = new VersionChecker(new RestTemplate(), REPOSITORY, true);
 
     private static final String METADATA = """
             <?xml version="1.0" encoding="UTF-8"?>
@@ -40,7 +46,22 @@ class VersionCheckerTest {
     }
 
     @Test
-    void fallsBackToVersionListWhenLatestMissing() {
+    void prefersReleaseOverSnapshotLatest() {
+        String body = """
+                <metadata>
+                  <groupId>g</groupId><artifactId>a</artifactId>
+                  <versioning>
+                    <latest>2.0-SNAPSHOT</latest>
+                    <release>1.9.0</release>
+                    <versions><version>1.9.0</version><version>2.0-SNAPSHOT</version></versions>
+                  </versioning>
+                </metadata>
+                """;
+        assertEquals(Optional.of("1.9.0"), checker.parseLatestVersion(body));
+    }
+
+    @Test
+    void fallsBackToVersionListWhenLatestAndReleaseMissing() {
         String body = """
                 <metadata>
                   <groupId>g</groupId><artifactId>a</artifactId>
@@ -53,15 +74,63 @@ class VersionCheckerTest {
     }
 
     @Test
-    void returnsEmptyForBlankBody() {
+    void returnsEmptyForBlankOrMalformedBody() {
         assertTrue(checker.parseLatestVersion("").isEmpty());
         assertTrue(checker.parseLatestVersion(null).isEmpty());
+        assertTrue(checker.parseLatestVersion("<not-metadata>").isEmpty());
+    }
+
+    @Test
+    void fetchesMetadataOverHttp() {
+        RestTemplate restTemplate = new RestTemplate();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(restTemplate).build();
+        VersionChecker httpChecker = new VersionChecker(restTemplate, REPOSITORY + "/", true);
+
+        server.expect(requestTo(REPOSITORY + "/org/springframework/spring-core/maven-metadata.xml"))
+                .andRespond(withSuccess(METADATA, MediaType.APPLICATION_XML));
+
+        assertEquals(Optional.of("6.0.0"),
+                httpChecker.fetchLatestVersion("org.springframework", "spring-core"));
+        server.verify();
+    }
+
+    @Test
+    void returnsEmptyWhenRepositoryFails() {
+        RestTemplate restTemplate = new RestTemplate();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(restTemplate).build();
+        VersionChecker httpChecker = new VersionChecker(restTemplate, REPOSITORY, true);
+
+        server.expect(requestTo(REPOSITORY + "/com/example/demo/maven-metadata.xml"))
+                .andRespond(withServerError());
+
+        assertTrue(httpChecker.fetchLatestVersion("com.example", "demo").isEmpty());
+        server.verify();
+    }
+
+    @Test
+    void rejectsUnsafeCoordinatesWithoutNetworkAccess() {
+        RestTemplate restTemplate = new RestTemplate();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(restTemplate).build();
+        VersionChecker httpChecker = new VersionChecker(restTemplate, REPOSITORY, true);
+
+        assertTrue(httpChecker.fetchLatestVersion("../../secret", "pom").isEmpty());
+        assertTrue(httpChecker.fetchLatestVersion("com.example", "..%2Fsecret").isEmpty());
+        server.verify();
+    }
+
+    @Test
+    void skipsNetworkWhenDisabled() {
+        RestTemplate restTemplate = new RestTemplate();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(restTemplate).build();
+        VersionChecker offlineChecker = new VersionChecker(restTemplate, REPOSITORY, false);
+
+        assertTrue(offlineChecker.fetchLatestVersion("com.example", "demo").isEmpty());
+        server.verify();
     }
 
     @Test
     void evaluatesOutdated() {
-        Optional<String> latest = Optional.of("6.0.0");
-        VersionChecker.Evaluation ev = checker.evaluate("5.3.0", latest);
+        VersionChecker.Evaluation ev = checker.evaluate("5.3.0", Optional.of("6.0.0"));
         assertEquals(DependencyStatus.OUTDATED, ev.status());
         assertTrue(ev.outdated());
         assertEquals("6.0.0", ev.latestVersion());
@@ -81,14 +150,17 @@ class VersionCheckerTest {
     }
 
     @Test
-    void evaluatesManagedWhenVersionUnresolved() {
-        VersionChecker.Evaluation ev = checker.evaluate("${lib.version}", Optional.of("2.0"));
-        assertEquals(DependencyStatus.MANAGED, ev.status());
+    void evaluatesManagedWhenVersionUnresolvedOrMissing() {
+        assertEquals(DependencyStatus.MANAGED,
+                checker.evaluate("${lib.version}", Optional.of("2.0")).status());
+        assertEquals(DependencyStatus.MANAGED,
+                checker.evaluate(null, Optional.of("2.0")).status());
     }
 
     @Test
     void evaluatesUnknownWhenLatestMissing() {
         VersionChecker.Evaluation ev = checker.evaluate("1.0", Optional.empty());
         assertEquals(DependencyStatus.UNKNOWN, ev.status());
+        assertFalse(ev.outdated());
     }
 }

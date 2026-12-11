@@ -34,6 +34,10 @@ public class Dependency {
     private String type = "jar";
     private String classifier;
 
+    /** Whether the dependency is marked {@code <optional>true</optional>} in the pom. */
+    @Column(name = "optional_dep", nullable = false)
+    private boolean optional = false;
+
     /** Category: declared dependency vs build plugin. */
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
@@ -91,6 +95,9 @@ public class Dependency {
 
     public String getClassifier() { return classifier; }
     public void setClassifier(String classifier) { this.classifier = classifier; }
+
+    public boolean isOptional() { return optional; }
+    public void setOptional(boolean optional) { this.optional = optional; }
 
     public DependencyCategory getCategory() { return category; }
     public void setCategory(DependencyCategory category) { this.category = category; }

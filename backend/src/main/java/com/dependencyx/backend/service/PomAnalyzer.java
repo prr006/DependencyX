@@ -30,6 +30,9 @@ import java.util.regex.Pattern;
 @Component
 public class PomAnalyzer {
 
+    /** Matches the maximum number of characters accepted for an uploaded pom. */
+    public static final int MAX_POM_LENGTH = 5_000_000;
+
     private static final Pattern PLACEHOLDER = Pattern.compile("\\$\\{([^}]+)}");
     private static final int MAX_RESOLVE_DEPTH = 10;
     private static final String DEFAULT_PLUGIN_GROUP = "org.apache.maven.plugins";
@@ -75,16 +78,19 @@ public class PomAnalyzer {
         public final String scope;
         public final String type;
         public final String classifier;
+        public final boolean optional;
         public final DependencyCategory category;
 
         public DependencySpec(String groupId, String artifactId, String version,
-                              String scope, String type, String classifier, DependencyCategory category) {
+                              String scope, String type, String classifier, boolean optional,
+                              DependencyCategory category) {
             this.groupId = groupId;
             this.artifactId = artifactId;
             this.version = version;
-            this.scope = scope == null ? "compile" : scope;
-            this.type = type == null ? "jar" : type;
+            this.scope = scope == null || scope.isBlank() ? "compile" : scope;
+            this.type = type == null || type.isBlank() ? "jar" : type;
             this.classifier = classifier;
+            this.optional = optional;
             this.category = category;
         }
 
@@ -96,67 +102,87 @@ public class PomAnalyzer {
     /**
      * Parse the given pom.xml content and return a structured analysis.
      *
-     * @throws PomParseException when the content is not a valid Maven pom.
+     * @throws PomParseException when the content is not a valid, usable Maven pom.
      */
     public PomAnalysis analyze(String pomContent) {
         if (pomContent == null || pomContent.isBlank()) {
             throw new PomParseException("pom.xml content is empty");
         }
+        if (pomContent.length() > MAX_POM_LENGTH) {
+            throw new PomParseException("pom.xml content exceeds the maximum of "
+                    + MAX_POM_LENGTH + " characters");
+        }
+
         Model model;
         try {
             MavenXpp3Reader reader = new MavenXpp3Reader();
             model = reader.read(new StringReader(pomContent));
         } catch (IOException | XmlPullParserException e) {
-            throw new PomParseException("Failed to parse pom.xml: " + e.getMessage(), e);
+            throw new PomParseException("Failed to parse pom.xml: " + safeParserMessage(e), e);
         }
 
-        Map<String, String> props = buildPropertyMap(model);
-
-        String groupId = resolve(model.getGroupId(), props);
-        String version = resolve(model.getVersion(), props);
-        String artifactId = model.getArtifactId();
-        // Inherited coordinates from the parent
-        if (groupId == null && model.getParent() != null) {
-            groupId = resolve(model.getParent().getGroupId(), props);
+        String modelVersion = trimToNull(model.getModelVersion());
+        if (modelVersion == null) {
+            throw new PomParseException("pom.xml is missing <modelVersion>");
         }
-        if (version == null && model.getParent() != null) {
-            version = resolve(model.getParent().getVersion(), props);
+        if (!"4.0.0".equals(modelVersion)) {
+            throw new PomParseException("Unsupported modelVersion '" + modelVersion
+                    + "'; DependencyX supports Maven POM modelVersion 4.0.0");
         }
 
-        ParentInfo parent = null;
-        Parent p = model.getParent();
-        if (p != null) {
-            parent = new ParentInfo(p.getGroupId(), p.getArtifactId(), resolve(p.getVersion(), props));
+        Map<String, String> props = new LinkedHashMap<>();
+        Properties modelProps = model.getProperties();
+        if (modelProps != null) {
+            for (String name : modelProps.stringPropertyNames()) {
+                props.put(name, modelProps.getProperty(name));
+            }
+        }
+
+        Parent parentModel = model.getParent();
+        ParentInfo parent = resolveParent(parentModel, props);
+
+        String groupId = trimToNull(resolve(model.getGroupId(), props));
+        if (groupId == null && parent != null) {
+            groupId = parent.groupId;
+        }
+        String artifactId = trimToNull(resolve(model.getArtifactId(), props));
+        String version = trimToNull(resolve(model.getVersion(), props));
+        if (version == null && parent != null) {
+            version = parent.version;
+        }
+
+        // Add effective built-in properties so dependencies can use ${project.version}
+        // even when the project version is inherited from its parent.
+        addBuiltInProperties(props, groupId, artifactId, version,
+                model.getPackaging(), parent);
+        groupId = trimToNull(resolve(groupId, props));
+        artifactId = trimToNull(resolve(artifactId, props));
+        version = trimToNull(resolve(version, props));
+        parent = resolveParent(parentModel, props);
+
+        if (groupId == null) {
+            throw new PomParseException("pom.xml is missing <groupId> (or an inheritable parent groupId)");
+        }
+        if (artifactId == null) {
+            throw new PomParseException("pom.xml is missing <artifactId>");
+        }
+        if (version == null) {
+            throw new PomParseException("pom.xml is missing <version> (or an inheritable parent version)");
         }
 
         List<DependencySpec> deps = new ArrayList<>();
         for (Dependency d : model.getDependencies()) {
-            deps.add(new DependencySpec(
-                    d.getGroupId(),
-                    d.getArtifactId(),
-                    resolve(d.getVersion(), props),
-                    d.getScope(),
-                    d.getType(),
-                    d.getClassifier(),
-                    DependencyCategory.DEPENDENCY));
+            deps.add(toDependencySpec(d, props, DependencyCategory.DEPENDENCY));
         }
 
         // Dependencies declared in profiles that are active by default.
-        // Maven stores this flag on the profile's Activation object, which may be null.
         if (model.getProfiles() != null) {
             for (Profile profile : model.getProfiles()) {
                 Activation activation = profile.getActivation();
                 boolean activeByDefault = activation != null && activation.isActiveByDefault();
                 if (activeByDefault && profile.getDependencies() != null) {
                     for (Dependency d : profile.getDependencies()) {
-                        deps.add(new DependencySpec(
-                                d.getGroupId(),
-                                d.getArtifactId(),
-                                resolve(d.getVersion(), props),
-                                d.getScope(),
-                                d.getType(),
-                                d.getClassifier(),
-                                DependencyCategory.DEPENDENCY));
+                        deps.add(toDependencySpec(d, props, DependencyCategory.DEPENDENCY));
                     }
                 }
             }
@@ -166,48 +192,88 @@ public class PomAnalyzer {
         Build build = model.getBuild();
         if (build != null && build.getPlugins() != null) {
             for (Plugin plugin : build.getPlugins()) {
-                String g = plugin.getGroupId() != null ? plugin.getGroupId() : DEFAULT_PLUGIN_GROUP;
+                String pluginGroup = trimToNull(resolve(plugin.getGroupId(), props));
+                String pluginArtifact = trimToNull(resolve(plugin.getArtifactId(), props));
+                if (pluginArtifact == null) {
+                    throw new PomParseException("A build plugin is missing <artifactId>");
+                }
                 deps.add(new DependencySpec(
-                        g,
-                        plugin.getArtifactId(),
-                        resolve(plugin.getVersion(), props),
+                        pluginGroup == null ? DEFAULT_PLUGIN_GROUP : pluginGroup,
+                        pluginArtifact,
+                        trimToNull(resolve(plugin.getVersion(), props)),
                         "build",
                         "maven-plugin",
                         null,
+                        false,
                         DependencyCategory.PLUGIN));
             }
         }
 
-        return new PomAnalysis(groupId, artifactId, version, model.getPackaging(),
-                model.getName() != null ? model.getName() : artifactId, parent, deps);
+        String resolvedName = trimToNull(resolve(model.getName(), props));
+        String packaging = trimToNull(model.getPackaging());
+        return new PomAnalysis(groupId, artifactId, version,
+                packaging != null ? packaging : "jar",
+                resolvedName != null ? resolvedName : artifactId,
+                parent,
+                deps);
     }
 
-    private Map<String, String> buildPropertyMap(Model model) {
-        Map<String, String> props = new LinkedHashMap<>();
-        Properties modelProps = model.getProperties();
-        if (modelProps != null) {
-            for (String name : modelProps.stringPropertyNames()) {
-                props.put(name, modelProps.getProperty(name));
-            }
+    private ParentInfo resolveParent(Parent parent, Map<String, String> props) {
+        if (parent == null) {
+            return null;
         }
-        // Maven built-in / standard properties
-        putIfPresent(props, "project.groupId", model.getGroupId());
-        putIfPresent(props, "project.artifactId", model.getArtifactId());
-        putIfPresent(props, "project.version", model.getVersion());
-        putIfPresent(props, "project.packaging", model.getPackaging());
-        putIfPresent(props, "pom.groupId", model.getGroupId());
-        putIfPresent(props, "pom.artifactId", model.getArtifactId());
-        putIfPresent(props, "pom.version", model.getVersion());
-        putIfPresent(props, "groupId", model.getGroupId());
-        putIfPresent(props, "artifactId", model.getArtifactId());
-        putIfPresent(props, "version", model.getVersion());
-        Parent p = model.getParent();
-        if (p != null) {
-            putIfPresent(props, "project.parent.groupId", p.getGroupId());
-            putIfPresent(props, "project.parent.artifactId", p.getArtifactId());
-            putIfPresent(props, "project.parent.version", p.getVersion());
+        String parentGroupId = trimToNull(resolve(parent.getGroupId(), props));
+        String parentArtifactId = trimToNull(resolve(parent.getArtifactId(), props));
+        String parentVersion = trimToNull(resolve(parent.getVersion(), props));
+        return new ParentInfo(parentGroupId, parentArtifactId, parentVersion);
+    }
+
+    private DependencySpec toDependencySpec(Dependency dependency,
+                                           Map<String, String> props,
+                                           DependencyCategory category) {
+        String groupId = trimToNull(resolve(dependency.getGroupId(), props));
+        String artifactId = trimToNull(resolve(dependency.getArtifactId(), props));
+        if (groupId == null || artifactId == null) {
+            String partial = (groupId != null ? groupId : "?") + ":"
+                    + (artifactId != null ? artifactId : "?");
+            throw new PomParseException("Dependency " + partial
+                    + " is missing a groupId or artifactId");
         }
-        return props;
+        return new DependencySpec(
+                groupId,
+                artifactId,
+                trimToNull(resolve(dependency.getVersion(), props)),
+                trimToNull(resolve(dependency.getScope(), props)),
+                trimToNull(resolve(dependency.getType(), props)),
+                trimToNull(resolve(dependency.getClassifier(), props)),
+                dependency.isOptional(),
+                category);
+    }
+
+    private void addBuiltInProperties(Map<String, String> props,
+                                      String groupId,
+                                      String artifactId,
+                                      String version,
+                                      String packaging,
+                                      ParentInfo parent) {
+        putIfPresent(props, "project.groupId", groupId);
+        putIfPresent(props, "project.artifactId", artifactId);
+        putIfPresent(props, "project.version", version);
+        putIfPresent(props, "project.packaging", packaging);
+        putIfPresent(props, "pom.groupId", groupId);
+        putIfPresent(props, "pom.artifactId", artifactId);
+        putIfPresent(props, "pom.version", version);
+        putIfPresent(props, "groupId", groupId);
+        putIfPresent(props, "artifactId", artifactId);
+        putIfPresent(props, "version", version);
+        if (parent != null) {
+            putIfPresent(props, "project.parent.groupId", parent.groupId);
+            putIfPresent(props, "project.parent.artifactId", parent.artifactId);
+            putIfPresent(props, "project.parent.version", parent.version);
+            putIfPresent(props, "parent.groupId", parent.groupId);
+            putIfPresent(props, "parent.artifactId", parent.artifactId);
+            putIfPresent(props, "parent.version", parent.version);
+        }
     }
 
     private void putIfPresent(Map<String, String> props, String key, String value) {
@@ -225,19 +291,23 @@ public class PomAnalyzer {
             return null;
         }
         String result = value;
-        int depth = 0;
-        Matcher m = PLACEHOLDER.matcher(result);
-        while (m.find()) {
-            if (depth++ > MAX_RESOLVE_DEPTH) {
-                break;
+        for (int depth = 0; depth < MAX_RESOLVE_DEPTH; depth++) {
+            Matcher matcher = PLACEHOLDER.matcher(result);
+            StringBuffer resolved = new StringBuffer();
+            boolean replaced = false;
+            while (matcher.find()) {
+                String key = matcher.group(1).trim();
+                String replacement = lookup(key, props);
+                if (replacement != null) {
+                    replaced = true;
+                    matcher.appendReplacement(resolved, Matcher.quoteReplacement(replacement));
+                } else {
+                    matcher.appendReplacement(resolved, Matcher.quoteReplacement(matcher.group(0)));
+                }
             }
-            String key = m.group(1).trim();
-            String replacement = lookup(key, props);
-            if (replacement != null) {
-                result = result.replace(m.group(0), replacement);
-                m = PLACEHOLDER.matcher(result);
-            } else {
-                // leave the placeholder as-is
+            matcher.appendTail(resolved);
+            result = resolved.toString();
+            if (!replaced) {
                 break;
             }
         }
@@ -248,12 +318,24 @@ public class PomAnalyzer {
         if (key == null) {
             return null;
         }
-        if (props.containsKey(key)) {
-            return props.get(key);
+        return props.get(key);
+    }
+
+    private String trimToNull(String value) {
+        if (value == null) {
+            return null;
         }
-        if (key.startsWith("env.")) {
-            return System.getenv(key.substring(4));
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    private String safeParserMessage(Exception exception) {
+        String message = exception.getMessage();
+        if (message == null || message.isBlank()) {
+            return "invalid XML";
         }
-        return null;
+        // Parser messages contain line/column information useful to the user, but
+        // never include stack traces or internal class names.
+        return message.replaceAll("\\s+", " ").trim();
     }
 }

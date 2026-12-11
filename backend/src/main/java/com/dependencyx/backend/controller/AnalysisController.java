@@ -3,14 +3,21 @@ package com.dependencyx.backend.controller;
 import com.dependencyx.backend.dto.AnalysisRequest;
 import com.dependencyx.backend.dto.ProjectDetailDto;
 import com.dependencyx.backend.service.AnalysisService;
+import com.dependencyx.backend.service.PomAnalyzer;
 import com.dependencyx.backend.service.PomParseException;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import org.springframework.http.MediaType;
-import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.*;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 
 /**
  * Endpoints for analysing a pom.xml, either by posting its raw content or by
@@ -30,9 +37,6 @@ public class AnalysisController {
     @PostMapping(value = "/analyze", consumes = MediaType.APPLICATION_JSON_VALUE)
     @Operation(summary = "Analyse a pom.xml (provided inline) without persisting it")
     public ProjectDetailDto analyzeInline(@Valid @RequestBody AnalysisRequest request) {
-        if (request.pomContent() == null || request.pomContent().isBlank()) {
-            throw new PomParseException("pomContent must not be empty");
-        }
         return analysisService.analyzeOnly(request.name(), request.pomContent());
     }
 
@@ -40,16 +44,12 @@ public class AnalysisController {
     @Operation(summary = "Analyse an uploaded pom.xml file without persisting it")
     public ProjectDetailDto analyzeUpload(@RequestParam("file") MultipartFile file,
                                           @RequestParam(value = "name", required = false) String name) {
-        String content = readContent(file);
-        return analysisService.analyzeOnly(name, content);
+        return analysisService.analyzeOnly(name, readContent(file));
     }
 
     @PostMapping(value = "/projects", consumes = MediaType.APPLICATION_JSON_VALUE)
     @Operation(summary = "Analyse a pom.xml and persist it as a new project")
     public ProjectDetailDto createProject(@Valid @RequestBody AnalysisRequest request) {
-        if (request.pomContent() == null || request.pomContent().isBlank()) {
-            throw new PomParseException("pomContent must not be empty");
-        }
         return analysisService.analyzeAndSave(request.name(), request.pomContent());
     }
 
@@ -57,18 +57,24 @@ public class AnalysisController {
     @Operation(summary = "Upload a pom.xml and persist it as a new project")
     public ProjectDetailDto createProjectUpload(@RequestParam("file") MultipartFile file,
                                                 @RequestParam(value = "name", required = false) String name) {
-        String content = readContent(file);
-        return analysisService.analyzeAndSave(name, content);
+        return analysisService.analyzeAndSave(name, readContent(file));
     }
 
     private String readContent(MultipartFile file) {
         if (file == null || file.isEmpty()) {
             throw new PomParseException("Uploaded file is empty");
         }
+        if (file.getSize() > PomAnalyzer.MAX_POM_LENGTH) {
+            throw new PomParseException("Uploaded pom.xml is too large");
+        }
         try {
-            return new String(file.getBytes(), java.nio.charset.StandardCharsets.UTF_8);
-        } catch (java.io.IOException e) {
-            throw new PomParseException("Could not read uploaded file: " + e.getMessage());
+            String content = new String(file.getBytes(), StandardCharsets.UTF_8);
+            if (content.length() > PomAnalyzer.MAX_POM_LENGTH) {
+                throw new PomParseException("Uploaded pom.xml is too large");
+            }
+            return content;
+        } catch (IOException e) {
+            throw new PomParseException("Could not read the uploaded pom.xml");
         }
     }
 }

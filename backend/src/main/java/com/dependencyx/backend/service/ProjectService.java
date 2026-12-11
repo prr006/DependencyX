@@ -5,11 +5,11 @@ import com.dependencyx.backend.dto.ProjectSummaryDto;
 import com.dependencyx.backend.exception.ProjectNotFoundException;
 import com.dependencyx.backend.model.Dependency;
 import com.dependencyx.backend.model.Project;
-import com.dependencyx.backend.repository.DependencyRepository;
 import com.dependencyx.backend.repository.ProjectRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.stream.Collectors;
@@ -21,16 +21,13 @@ import java.util.stream.Collectors;
 public class ProjectService {
 
     private final ProjectRepository projectRepository;
-    private final DependencyRepository dependencyRepository;
     private final AnalysisService analysisService;
     private final VersionChecker versionChecker;
 
     public ProjectService(ProjectRepository projectRepository,
-                          DependencyRepository dependencyRepository,
                           AnalysisService analysisService,
                           VersionChecker versionChecker) {
         this.projectRepository = projectRepository;
-        this.dependencyRepository = dependencyRepository;
         this.analysisService = analysisService;
         this.versionChecker = versionChecker;
     }
@@ -38,11 +35,7 @@ public class ProjectService {
     @Transactional(readOnly = true)
     public List<ProjectSummaryDto> listProjects() {
         return projectRepository.findAllByOrderByIdDesc().stream()
-                .map(p -> {
-                    long total = dependencyRepository.countByProjectId(p.getId());
-                    long outdated = dependencyRepository.countByProjectIdAndOutdatedTrue(p.getId());
-                    return ProjectSummaryDto.of(p, (int) total, (int) outdated);
-                })
+                .map(ProjectSummaryDto::of)
                 .collect(Collectors.toList());
     }
 
@@ -82,6 +75,9 @@ public class ProjectService {
             dependency.setLatestVersion(evaluation.latestVersion());
             dependency.setLookupError(evaluation.error());
         }
+        // Refreshing is an analysis event even when no dependency row changes, so
+        // make sure the project's updated timestamp reflects it.
+        project.setUpdatedAt(Instant.now());
         Project saved = projectRepository.save(project);
         return analysisService.toDetailDto(saved);
     }

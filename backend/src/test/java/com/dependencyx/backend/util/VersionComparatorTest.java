@@ -51,6 +51,21 @@ class VersionComparatorTest {
     }
 
     @Test
+    void followsMavenReleaseSuffixSemantics() {
+        assertEquals(0, VersionComparator.compare("1.0.0.Final", "1.0.0"));
+        assertEquals(0, VersionComparator.compare("1.0.0.RELEASE", "1.0.0"));
+        assertTrue(VersionComparator.isNewer("1.0.0-sp1", "1.0.0"));
+        assertTrue(VersionComparator.isNewer("1.0.0-rc2", "1.0.0-rc1"));
+    }
+
+    @Test
+    void detectsDotSnapshotMarker() {
+        assertTrue(VersionComparator.isSnapshot("1.0.0.SNAPSHOT"));
+        assertTrue(VersionComparator.isSnapshot("snapshot"));
+        assertFalse(VersionComparator.isSnapshot("SNAPSHOT-RELEASE"));
+    }
+
+    @Test
     void selectsMaximumVersion() {
         assertEquals("2.3.1",
                 VersionComparator.max(List.of("1.0", "2.3.1", "2.0", "1.9.9")));

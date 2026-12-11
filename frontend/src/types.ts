@@ -15,6 +15,7 @@ export interface Dependency {
   scope: string;
   type: string;
   classifier: string | null;
+  optional: boolean;
   category: DependencyCategory;
   latestVersion: string | null;
   status: DependencyStatus;
@@ -57,6 +58,15 @@ export interface ProjectSummary {
   version: string | null;
   dependencyCount: number;
   outdatedCount: number;
+  upToDateCount: number;
+  unknownCount: number;
   createdAt: string | null;
   updatedAt: string | null;
+}
+
+export interface ApiError {
+  status: number;
+  error: string;
+  message: string;
+  timestamp: string;
 }
