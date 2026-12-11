@@ -1,7 +1,6 @@
 package com.dependencyx.backend.model;
 
 import jakarta.persistence.*;
-import java.math.BigInteger;
 
 /**
  * A single dependency (or plugin) extracted from an analysed project's pom.xml.
@@ -29,7 +28,6 @@ public class Dependency {
 
     private String version;
 
-    @Enumerated(EnumType.STRING)
     @Column(nullable = false)
     private String scope = "compile";
 

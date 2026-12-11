@@ -1,6 +1,7 @@
 package com.dependencyx.backend.service;
 
 import com.dependencyx.backend.model.DependencyCategory;
+import org.apache.maven.model.Activation;
 import org.apache.maven.model.Build;
 import org.apache.maven.model.Dependency;
 import org.apache.maven.model.Model;
@@ -140,10 +141,13 @@ public class PomAnalyzer {
                     DependencyCategory.DEPENDENCY));
         }
 
-        // Dependencies declared in profiles that are active by default
+        // Dependencies declared in profiles that are active by default.
+        // Maven stores this flag on the profile's Activation object, which may be null.
         if (model.getProfiles() != null) {
             for (Profile profile : model.getProfiles()) {
-                if (profile.isActiveByDefault() && profile.getDependencies() != null) {
+                Activation activation = profile.getActivation();
+                boolean activeByDefault = activation != null && activation.isActiveByDefault();
+                if (activeByDefault && profile.getDependencies() != null) {
                     for (Dependency d : profile.getDependencies()) {
                         deps.add(new DependencySpec(
                                 d.getGroupId(),
