@@ -1,0 +1,21 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: dependencyx-postgres
+    environment:
+      POSTGRES_DB: dependencyx
+      POSTGRES_USER: dependencyx
+      POSTGRES_PASSWORD: dependencyx
+    ports:
+      - "5432:5432"
+    volumes:
+      - dependencyx-pgdata:/var/lib/postgresql/data
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dependencyx -d dependencyx"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  dependencyx-pgdata:

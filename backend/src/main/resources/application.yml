@@ -1,0 +1,43 @@
+spring:
+  application:
+    name: dependencyx-backend
+  profiles:
+    # Default to H2 so the service runs with zero external dependencies.
+    # Use 'postgres' (or set SPRING_PROFILES_ACTIVE=postgres) for production.
+    active: ${SPRING_PROFILES_ACTIVE:h2}
+  jpa:
+    open-in-view: false
+    properties:
+      hibernate.jdbc.lob.non_contextual_creation: true
+  servlet:
+    multipart:
+      max-file-size: 10MB
+      max-request-size: 10MB
+
+dependencyx:
+  repository:
+    # Maven Central by default; any Maven 2 repository mirror works here.
+    url: ${DEPENDENCYX_REPOSITORY_URL:https://repo1.maven.org/maven2}
+    # Set to false for fully offline operation (status will be UNKNOWN for all deps).
+    enabled: ${DEPENDENCYX_REPOSITORY_ENABLED:true}
+  cors:
+    allowed-origins: ${DEPENDENCYX_CORS_ORIGINS:http://localhost:5173,http://localhost:3000,http://localhost:8080}
+
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
+    operationsSorter: method
+  api-docs:
+    path: /v3/api-docs
+
+server:
+  port: ${SERVER_PORT:8080}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+  endpoint:
+    health:
+      show-details: when-authorized
