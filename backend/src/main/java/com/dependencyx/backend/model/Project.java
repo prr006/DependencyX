@@ -1,10 +1,9 @@
 package com.dependencyx.backend.model;
 
 import jakarta.persistence.*;
-import org.hibernate.annotations.CreationTimestamp;
-import org.hibernate.annotations.UpdateTimestamp;
 
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -40,12 +39,77 @@ public class Project {
     @OrderBy("groupId ASC, artifactId ASC")
     private List<Dependency> dependencies = new ArrayList<>();
 
-    @CreationTimestamp
+    /**
+     * Creation stamp. Like {@code @UpdateTimestamp} (removed for the same
+     * reason), Hibernate's {@code @CreationTimestamp} overwrites a value set
+     * from {@code @PrePersist} with a later clock read, which left
+     * {@code updatedAt} before {@code createdAt}. The entity therefore owns
+     * both stamps; {@code @Column(updatable = false)} still protects
+     * {@code createdAt} on every update.
+     */
     @Column(updatable = false)
     private Instant createdAt;
 
-    @UpdateTimestamp
+    /**
+     * Last modification stamp, owned by this entity rather than by Hibernate's
+     * {@code @UpdateTimestamp}. Probing Hibernate 6.4.4 showed that
+     * {@code @UpdateTimestamp} silently overwrites any explicitly assigned
+     * value during flush, which defeats a caller-supplied strictly-increasing
+     * guarantee at PostgreSQL {@code timestamp(6)} precision. The lifecycle
+     * callbacks below keep automatic stamping on insert and update while
+     * making {@link #advanceTimestamp} the single ordering authority.
+     */
     private Instant updatedAt;
+
+    /** Automatic initial timestamps on every creation path. */
+    @PrePersist
+    void onCreateTimestamps() {
+        if (createdAt == null) {
+            createdAt = Instant.now();
+        }
+        if (updatedAt == null || updatedAt.isBefore(createdAt)) {
+            updatedAt = createdAt;
+        }
+    }
+
+    /**
+     * Guarantees on every update path — including future ones that never call
+     * {@link #setUpdatedAt} explicitly — that the persisted {@code updatedAt}
+     * is strictly later at microsecond precision than the stored value.
+     */
+    @PreUpdate
+    void onUpdateTimestamp() {
+        updatedAt = advanceTimestamp(updatedAt, Instant.now());
+    }
+
+    /**
+     * Returns a value that, once persisted at microsecond precision
+     * (PostgreSQL {@code timestamp(6)}, H2 {@code TIMESTAMP(6)}), is strictly
+     * later than the stored form of {@code previous}:
+     *
+     * <ul>
+     *   <li>clock ties and values that differ only below microsecond
+     *       precision advance by one microsecond;</li>
+     *   <li>clock rollback advances from the previous value instead of going
+     *       backwards;</li>
+     *   <li>{@code previous} is rounded <em>up</em> to the next microsecond
+     *       when it has sub-microsecond parts, so the result stays strict
+     *       under both truncating and rounding database round-trips.</li>
+     * </ul>
+     */
+    public static Instant advanceTimestamp(Instant previous, Instant now) {
+        if (previous == null) {
+            return now;
+        }
+        Instant floorNow = now.truncatedTo(ChronoUnit.MICROS);
+        Instant ceilPrevious = previous.truncatedTo(ChronoUnit.MICROS);
+        if (previous.getNano() % 1_000 != 0) {
+            ceilPrevious = ceilPrevious.plus(1, ChronoUnit.MICROS);
+        }
+        return floorNow.isAfter(ceilPrevious)
+                ? now
+                : ceilPrevious.plus(1, ChronoUnit.MICROS);
+    }
 
     protected Project() {
         // JPA

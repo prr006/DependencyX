@@ -55,21 +55,6 @@ public class ProjectService {
     }
 
     /**
-     * Wall-clock timestamps are not guaranteed to advance: clock ticks can tie,
-     * NTP corrections can step time backwards, and persisted columns may be
-     * truncated to a coarser precision. Force every refresh to produce a
-     * strictly later {@code updatedAt} than the value already stored so that
-     * "refresh advances the timestamp" is a real contract instead of a
-     * timing-dependent hope.
-     */
-    static Instant advanceTimestamp(Instant previous, Instant now) {
-        if (previous != null && !now.isAfter(previous)) {
-            return previous.plusNanos(1);
-        }
-        return now;
-    }
-
-    /**
      * Re-run version freshness checks against the already-stored dependencies
      * (no re-parsing of the pom).
      */
@@ -91,9 +76,11 @@ public class ProjectService {
             dependency.setLookupError(evaluation.error());
         }
         // Refreshing is an analysis event even when no dependency row changes, so
-        // make sure the project's updated timestamp reflects it. advanceTimestamp
-        // guarantees a strictly later value even when the clock ties or steps back.
-        project.setUpdatedAt(advanceTimestamp(project.getUpdatedAt(), Instant.now()));
+        // the entity must be dirty for an UPDATE to fire at all. Assigning the
+        // microsecond-strict advanced value here (Project.advanceTimestamp,
+        // re-applied by @PreUpdate) guarantees a strictly later persisted
+        // updatedAt even when the clock ties or steps back.
+        project.setUpdatedAt(Project.advanceTimestamp(project.getUpdatedAt(), Instant.now()));
         Project saved = projectRepository.save(project);
         return analysisService.toDetailDto(saved);
     }
