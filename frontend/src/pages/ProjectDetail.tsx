@@ -31,6 +31,9 @@ export default function ProjectDetail() {
       return;
     }
     let cancelled = false;
+    // Drop any previously loaded project immediately so that a pending or
+    // failed request for another id can never render stale project state.
+    setProject(null);
     setLoading(true);
     setError(null);
     getProject(projectId)

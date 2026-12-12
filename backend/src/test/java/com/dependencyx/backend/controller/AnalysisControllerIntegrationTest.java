@@ -129,8 +129,9 @@ class AnalysisControllerIntegrationTest {
                 .andExpect(jsonPath("$.stats.snapshot").value(1))
                 .andExpect(jsonPath("$.stats.managed").value(1));
 
-        // 4. Refresh (re-runs version checks) and updates the project timestamp
-        Thread.sleep(10);
+        // 4. Refresh (re-runs version checks) and updates the project timestamp.
+        // No sleep band-aid: the service guarantees updatedAt strictly advances,
+        // so this ordering assertion is deterministic.
         String refreshed = mockMvc.perform(post("/api/projects/{id}/refresh", id))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.stats.total").value(4))

@@ -19,6 +19,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Optional;
 import java.util.regex.Pattern;
+import javax.xml.stream.XMLInputFactory;
 
 /**
  * Resolves the latest available version of a Maven artifact from a remote repository
@@ -35,7 +36,7 @@ public class VersionChecker {
     private static final Pattern SAFE_COORDINATE = Pattern.compile("[A-Za-z0-9_.+\\-]+");
 
     private final RestTemplate restTemplate;
-    private final XmlMapper xmlMapper = new XmlMapper();
+    private final XmlMapper xmlMapper = createHardenedXmlMapper();
     private final String repositoryUrl;
     private final boolean enabled;
 
@@ -50,6 +51,28 @@ public class VersionChecker {
                 .filter(c -> c instanceof StringHttpMessageConverter)
                 .map(c -> (StringHttpMessageConverter) c)
                 .forEach(c -> c.setDefaultCharset(StandardCharsets.UTF_8));
+    }
+
+    /**
+     * Build the XmlMapper used for metadata parsing with DTD support and external
+     * entity resolution disabled, so malicious metadata can neither read local
+     * files nor reach the network. Parsing failures degrade to {@code Optional.empty()}
+     * via the existing catch-all in {@link #parseLatestVersion(String)}.
+     */
+    private static XmlMapper createHardenedXmlMapper() {
+        XmlMapper mapper = new XmlMapper();
+        XMLInputFactory factory = mapper.getFactory().getXMLInputFactory();
+        try {
+            // Never process DTDs: rejects DOCTYPE and entity declarations outright.
+            factory.setProperty(XMLInputFactory.SUPPORT_DTD, false);
+            // Never resolve external entities: no file:// or http:// access.
+            factory.setProperty(XMLInputFactory.IS_SUPPORTING_EXTERNAL_ENTITIES, false);
+        } catch (IllegalArgumentException e) {
+            // Fail closed: never parse with a factory that cannot honour the settings.
+            throw new IllegalStateException(
+                    "XML parser does not support the required XXE protections", e);
+        }
+        return mapper;
     }
 
     /**

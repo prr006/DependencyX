@@ -127,6 +127,17 @@ mvn spring-boot:run
 The PostgreSQL profile uses `ddl-auto: update`. For a managed production deployment,
 replace this with your migration tool of choice.
 
+**Existing databases.** The startup upgrade is additive: if the database predates the
+optional-flag enhancement, Hibernate adds `optional_dep` as a *nullable* boolean (a
+`NOT NULL` column without a default cannot be added to a non-empty table and would abort
+the update), and pre-existing rows read back as `false`. To tighten the column
+afterwards — optional, run once as a superuser:
+
+```sql
+UPDATE dependencies SET optional_dep = false WHERE optional_dep IS NULL;
+ALTER TABLE dependencies ALTER COLUMN optional_dep SET NOT NULL;
+```
+
 ---
 
 ## Production build
@@ -238,6 +249,10 @@ Coverage includes:
 - `VersionChecker` metadata parsing, release preference and offline/HTTP-error behavior.
 - `AnalysisService` name validation, stats and optional propagation.
 - JPA repository persistence, cascading deletes, entity-graph loading and summary counts.
+- Refresh timestamp ordering: `updatedAt` is guaranteed to advance even when the wall
+  clock ties or steps back (no sleeps in tests).
+- Legacy-database upgrades: `optional_dep` is added as nullable to a non-empty schema
+  without failing, and legacy rows read as `false`.
 - Full REST lifecycle against H2 (create → list → get → refresh → delete), JSON and
   multipart validation, safe error envelopes and 404 behavior.
 
@@ -254,8 +269,19 @@ npm run build
 Coverage includes API client and multipart uploads, route navigation, example loading,
 stale-file clearing, file-upload analysis, backend error display, dashboard roll-ups,
 dependency search/filter, project search/refresh/delete, project detail refresh, graph
-node selection, status styling, plugin distinction, zoom/fit controls and graph empty
-states.
+node selection (including the stale-selection reset when the dependency set changes),
+status styling, plugin distinction, zoom/fit controls and graph empty states.
+
+---
+
+## Continuous integration
+
+`.github/workflows/ci.yml` runs on pushes to `main` and on every pull request:
+
+- **Backend** — `mvn -B test`, then `mvn -B -DskipTests package`, on Temurin JDK 17
+  with the Maven dependency cache enabled.
+- **Frontend** — `npm ci`, `npm run typecheck`, `npm test` and `npm run build` on
+  Node 22 with the npm cache keyed on `frontend/package-lock.json`.
 
 ---
 

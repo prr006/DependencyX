@@ -236,6 +236,19 @@ export default function DependencyGraph({ project }: { project: ProjectDetail })
     setPan({ x: 0, y: 0 });
   }, [projectIdentity]);
 
+  // A dependency refresh can change the node set while the project identity
+  // stays the same. When the selected key no longer matches a node it is stale
+  // (the detail panel would silently fall back while aria-pressed still points
+  // at the vanished node), so fall back to the project root selection.
+  useEffect(() => {
+    if (
+      selectedKey !== 'root' &&
+      !layout.nodes.some((node) => node.key === selectedKey)
+    ) {
+      setSelectedKey('root');
+    }
+  }, [layout, selectedKey]);
+
   const selectedNode = layout.nodes.find((node) => node.key === selectedKey);
   const selectedDependency = selectedNode?.dependency;
 

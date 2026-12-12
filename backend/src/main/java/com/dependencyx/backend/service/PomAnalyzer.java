@@ -21,6 +21,9 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import javax.xml.stream.XMLInputFactory;
+import javax.xml.stream.XMLStreamException;
+import javax.xml.stream.XMLStreamReader;
 
 /**
  * Parses an actual Maven {@code pom.xml} using Apache Maven's {@link MavenXpp3Reader}
@@ -112,6 +115,9 @@ public class PomAnalyzer {
             throw new PomParseException("pom.xml content exceeds the maximum of "
                     + MAX_POM_LENGTH + " characters");
         }
+
+        // Maven model reader (see rejectDtdAndExternalEntities).
+        rejectDtdAndExternalEntities(pomContent);
 
         Model model;
         try {
@@ -216,6 +222,41 @@ public class PomAnalyzer {
                 resolvedName != null ? resolvedName : artifactId,
                 parent,
                 deps);
+    }
+
+    /**
+     * Parse the whole pom with a hardened StAX reader before the Maven model reader
+     * sees it. DTD processing and external entity resolution are disabled so a
+     * malicious DOCTYPE can neither read local files nor reach the network; any
+     * such construct fails safely as a {@link PomParseException}.
+     */
+    private void rejectDtdAndExternalEntities(String pomContent) {
+        XMLInputFactory factory = XMLInputFactory.newInstance();
+        try {
+            // Never process DTDs: rejects DOCTYPE and entity declarations outright.
+            factory.setProperty(XMLInputFactory.SUPPORT_DTD, false);
+            // Never resolve external entities: no file:// or http:// access.
+            factory.setProperty(XMLInputFactory.IS_SUPPORTING_EXTERNAL_ENTITIES, false);
+            // Match MavenXpp3Reader's non-namespace-aware parsing so the guard
+            // accepts exactly the documents the Maven reader accepts.
+            factory.setProperty(XMLInputFactory.IS_NAMESPACE_AWARE, false);
+        } catch (IllegalArgumentException e) {
+            // Fail closed: never parse with a factory that cannot honour the settings.
+            throw new IllegalStateException(
+                    "XML parser does not support the required XXE protections", e);
+        }
+        try {
+            XMLStreamReader reader = factory.createXMLStreamReader(new StringReader(pomContent));
+            try {
+                while (reader.hasNext()) {
+                    reader.next();
+                }
+            } finally {
+                reader.close();
+            }
+        } catch (XMLStreamException e) {
+            throw new PomParseException("Failed to parse pom.xml: " + safeParserMessage(e), e);
+        }
     }
 
     private ParentInfo resolveParent(Parent parent, Map<String, String> props) {

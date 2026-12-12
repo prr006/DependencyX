@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import DependencyGraph from '../components/DependencyGraph';
 import type { Dependency, ProjectDetail } from '../types';
 
@@ -115,6 +115,34 @@ function details() {
 }
 
 describe('DependencyGraph', () => {
+  it('resets a stale node selection when the dependency set changes', async () => {
+    const { rerender } = renderGraph();
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /spring-core, dependency, Outdated/i })
+    );
+    expect(details()).toHaveTextContent('spring-core');
+
+    // Same project identity, but the dependency set changes (as after a
+    // re-analysis that drops the selected artifact). The selection key is now
+    // stale and must fall back to the project root.
+    const refreshedProject: ProjectDetail = {
+      ...project,
+      dependencies: dependencies.filter((dep) => dep.artifactId !== 'spring-core'),
+    };
+    rerender(<DependencyGraph project={refreshedProject} />);
+
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: /Graph Demo, project root/i })
+      ).toHaveAttribute('aria-pressed', 'true')
+    );
+    expect(details()).toHaveTextContent('Project root');
+    expect(
+      screen.queryByRole('button', { name: /spring-core/i })
+    ).not.toBeInTheDocument();
+  });
+
   it('renders the project root, separate lanes and one direct edge per artifact', () => {
     const { container } = renderGraph();
 

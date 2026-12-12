@@ -76,8 +76,11 @@ public class ProjectService {
             dependency.setLookupError(evaluation.error());
         }
         // Refreshing is an analysis event even when no dependency row changes, so
-        // make sure the project's updated timestamp reflects it.
-        project.setUpdatedAt(Instant.now());
+        // the entity must be dirty for an UPDATE to fire at all. Assigning the
+        // microsecond-strict advanced value here (Project.advanceTimestamp,
+        // re-applied by @PreUpdate) guarantees a strictly later persisted
+        // updatedAt even when the clock ties or steps back.
+        project.setUpdatedAt(Project.advanceTimestamp(project.getUpdatedAt(), Instant.now()));
         Project saved = projectRepository.save(project);
         return analysisService.toDetailDto(saved);
     }

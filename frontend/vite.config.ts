@@ -6,6 +6,9 @@ export default defineConfig({
   plugins: [react()],
   server: {
     port: 5173,
+    // Accept the Arena preview host (and any other *.e2b.app alias) in addition
+    // to localhost; Vite 8 rejects unknown hosts by default.
+    allowedHosts: ['.e2b.app'],
     proxy: {
       // Forward API calls to the Spring Boot backend during development.
       '/api': {

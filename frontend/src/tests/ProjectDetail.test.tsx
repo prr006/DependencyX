@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { MemoryRouter, Link, Route, Routes } from 'react-router-dom';
 import ProjectDetail from '../pages/ProjectDetail';
 import type { ProjectDetail as ProjectDetailType } from '../types';
 
@@ -103,5 +103,39 @@ describe('ProjectDetail page', () => {
 
     await waitFor(() => expect(api.refreshProject).toHaveBeenCalledWith(1));
     expect(await screen.findByText(/3\.0\.0/)).toBeInTheDocument();
+  });
+
+  it('never renders the previous project when another id fails to load', async () => {
+    (api.getProject as unknown as ReturnType<typeof vi.fn>)
+      .mockResolvedValueOnce(detail)
+      .mockRejectedValueOnce(new Error('project lookup failed'));
+
+    render(
+      <MemoryRouter initialEntries={['/projects/1']}>
+        <Routes>
+          <Route
+            path="/projects/:id"
+            element={
+              <>
+                <Link to="/projects/2">Go to project 2</Link>
+                <ProjectDetail />
+              </>
+            }
+          />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    expect(
+      await screen.findByRole('heading', { level: 1, name: 'Detail Demo' })
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('link', { name: 'Go to project 2' }));
+
+    expect(await screen.findByText('project lookup failed')).toBeInTheDocument();
+    expect(
+      screen.queryByRole('heading', { level: 1, name: 'Detail Demo' })
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText('Direct-dependency graph')).not.toBeInTheDocument();
   });
 });
