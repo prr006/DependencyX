@@ -138,4 +138,35 @@ describe('ProjectDetail page', () => {
     ).not.toBeInTheDocument();
     expect(screen.queryByText('Direct-dependency graph')).not.toBeInTheDocument();
   });
+
+  it('clears the previous project when navigating to an invalid id', async () => {
+    render(
+      <MemoryRouter initialEntries={['/projects/1']}>
+        <Routes>
+          <Route
+            path="/projects/:id"
+            element={
+              <>
+                <Link to="/projects/invalid">Go to invalid project</Link>
+                <ProjectDetail />
+              </>
+            }
+          />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    expect(
+      await screen.findByRole('heading', { level: 1, name: 'Detail Demo' })
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('link', { name: 'Go to invalid project' }));
+
+    expect(await screen.findByText('This project id is invalid.')).toBeInTheDocument();
+    expect(
+      screen.queryByRole('heading', { level: 1, name: 'Detail Demo' })
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText('Direct-dependency graph')).not.toBeInTheDocument();
+    expect(api.getProject).toHaveBeenCalledTimes(1);
+  });
 });

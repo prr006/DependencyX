@@ -26,6 +26,8 @@ export default function ProjectDetail() {
 
   useEffect(() => {
     if (!validId) {
+      setProject(null);
+      setBusy(false);
       setLoading(false);
       setError('This project id is invalid.');
       return;
