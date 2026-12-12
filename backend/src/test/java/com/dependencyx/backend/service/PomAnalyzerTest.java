@@ -1,9 +1,16 @@
 package com.dependencyx.backend.service;
 
 import com.dependencyx.backend.model.DependencyCategory;
+import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -113,5 +120,125 @@ class PomAnalyzerTest {
         Exception ex = assertThrows(PomParseException.class,
                 () -> analyzer.analyze("this is definitely not xml <<<"));
         assertNotNull(ex);
+    }
+
+    @Test
+    void normalValidPomStillParsesAfterHardening() {
+        String pom = """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <project xmlns="http://maven.apache.org/POM/4.0.0">
+                    <modelVersion>4.0.0</modelVersion>
+                    <parent>
+                        <groupId>com.example</groupId>
+                        <artifactId>parent-pom</artifactId>
+                        <version>9.0.0</version>
+                    </parent>
+                    <artifactId>child</artifactId>
+                    <properties>
+                        <lib.version>3.4.5</lib.version>
+                    </properties>
+                    <dependencies>
+                        <dependency>
+                            <groupId>com.example</groupId>
+                            <artifactId>lib</artifactId>
+                            <version>${lib.version}</version>
+                        </dependency>
+                    </dependencies>
+                    <profiles>
+                        <profile>
+                            <id>extra</id>
+                            <activation>
+                                <activeByDefault>true</activeByDefault>
+                            </activation>
+                            <dependencies>
+                                <dependency>
+                                    <groupId>com.example</groupId>
+                                    <artifactId>profile-lib</artifactId>
+                                    <version>1.2.3</version>
+                                </dependency>
+                            </dependencies>
+                        </profile>
+                    </profiles>
+                </project>
+                """;
+        PomAnalyzer.PomAnalysis analysis = analyzer.analyze(pom);
+        // Coordinates inherited from the parent still resolve.
+        assertEquals("com.example", analysis.groupId);
+        assertEquals("child", analysis.artifactId);
+        assertEquals("9.0.0", analysis.version);
+        assertEquals(2, analysis.dependencies.size());
+        Optional<PomAnalyzer.DependencySpec> lib = analysis.dependencies.stream()
+                .filter(d -> "lib".equals(d.artifactId))
+                .findFirst();
+        assertTrue(lib.isPresent());
+        assertEquals("3.4.5", lib.get().version);
+        assertTrue(analysis.dependencies.stream()
+                .anyMatch(d -> "profile-lib".equals(d.artifactId)));
+    }
+
+    @Test
+    void rejectsDoctypeWithExternalFileEntity() throws Exception {
+        Path sentinel = Files.createTempFile("dependencyx-xxe-sentinel", ".txt");
+        try {
+            Files.writeString(sentinel, "SENTINEL_XXE_FILE_CONTENT");
+            String pom = """
+                    <?xml version="1.0" encoding="UTF-8"?>
+                    <!DOCTYPE project [
+                      <!ENTITY xxe SYSTEM "%s">
+                    ]>
+                    <project xmlns="http://maven.apache.org/POM/4.0.0">
+                        <modelVersion>4.0.0</modelVersion>
+                        <groupId>com.example</groupId>
+                        <artifactId>&xxe;</artifactId>
+                        <version>1.0.0</version>
+                    </project>
+                    """.formatted(sentinel.toUri());
+            // If the external entity had been resolved the analysis would have
+            // succeeded with the sentinel text as the artifactId; rejection is
+            // therefore proof that the file was never read.
+            PomParseException ex = assertThrows(PomParseException.class,
+                    () -> analyzer.analyze(pom));
+            assertFalse(ex.getMessage().contains("SENTINEL_XXE_FILE_CONTENT"));
+        } finally {
+            Files.deleteIfExists(sentinel);
+        }
+    }
+
+    @Test
+    void rejectsDoctypeWithExternalHttpEntityWithoutNetworkAccess() throws Exception {
+        AtomicInteger hits = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/xxe.xml", exchange -> {
+            hits.incrementAndGet();
+            byte[] body = "SENTINEL_HTTP_ENTITY_BODY".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, body.length);
+            try (OutputStream responseBody = exchange.getResponseBody()) {
+                responseBody.write(body);
+            }
+        });
+        server.start();
+        try {
+            String endpoint = "http://127.0.0.1:" + server.getAddress().getPort() + "/xxe.xml";
+            String pom = """
+                    <?xml version="1.0" encoding="UTF-8"?>
+                    <!DOCTYPE project [
+                      <!ENTITY xxe SYSTEM "%s">
+                    ]>
+                    <project xmlns="http://maven.apache.org/POM/4.0.0">
+                        <modelVersion>4.0.0</modelVersion>
+                        <groupId>com.example</groupId>
+                        <artifactId>&xxe;</artifactId>
+                        <version>1.0.0</version>
+                    </project>
+                    """.formatted(endpoint);
+            PomParseException ex = assertThrows(PomParseException.class,
+                    () -> analyzer.analyze(pom));
+            assertFalse(ex.getMessage().contains("SENTINEL_HTTP_ENTITY_BODY"));
+            // External resolution was never attempted: the test-only endpoint
+            // must not receive a single request.
+            assertEquals(0, hits.get());
+        } finally {
+            server.stop(0);
+        }
     }
 }

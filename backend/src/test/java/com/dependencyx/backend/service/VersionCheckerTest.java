@@ -1,10 +1,17 @@
 package com.dependencyx.backend.service;
 
 import com.dependencyx.backend.model.DependencyStatus;
+import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import org.springframework.web.client.RestTemplate;
 
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -90,5 +97,93 @@ class VersionCheckerTest {
     void evaluatesUnknownWhenLatestMissing() {
         VersionChecker.Evaluation ev = checker.evaluate("1.0", Optional.empty());
         assertEquals(DependencyStatus.UNKNOWN, ev.status());
+    }
+
+    @Test
+    void normalMetadataStillParsesAfterHardening() {
+        String body = """
+                <metadata>
+                  <groupId>com.example</groupId>
+                  <artifactId>demo</artifactId>
+                  <versioning>
+                    <release>2.1.0</release>
+                    <versions><version>2.0.0</version><version>2.1.0</version></versions>
+                  </versioning>
+                </metadata>
+                """;
+        assertEquals(Optional.of("2.1.0"), checker.parseLatestVersion(body));
+    }
+
+    @Test
+    void rejectsMetadataWithDoctypeAndExternalFileEntity() throws Exception {
+        Path sentinel = Files.createTempFile("dependencyx-xxe-metadata", ".txt");
+        try {
+            Files.writeString(sentinel, "SENTINEL_METADATA_CONTENT");
+            String body = """
+                    <?xml version="1.0" encoding="UTF-8"?>
+                    <!DOCTYPE metadata [
+                      <!ENTITY xxe SYSTEM "%s">
+                    ]>
+                    <metadata>
+                      <groupId>com.example</groupId>
+                      <artifactId>demo</artifactId>
+                      <versioning>
+                        <latest>&xxe;</latest>
+                      </versioning>
+                    </metadata>
+                    """.formatted(sentinel.toUri());
+            Optional<String> latest = checker.parseLatestVersion(body);
+            // If the external entity had been resolved, the sentinel text would
+            // come back as the "latest version"; rejection proves it was not.
+            assertTrue(latest.isEmpty());
+            assertFalse(latest.orElse("").contains("SENTINEL_METADATA_CONTENT"));
+        } finally {
+            Files.deleteIfExists(sentinel);
+        }
+    }
+
+    @Test
+    void rejectsMetadataWithDoctypeAndExternalHttpEntityWithoutNetworkAccess() throws Exception {
+        AtomicInteger hits = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/xxe.xml", exchange -> {
+            hits.incrementAndGet();
+            byte[] body = "SENTINEL_HTTP_ENTITY_BODY".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, body.length);
+            try (OutputStream responseBody = exchange.getResponseBody()) {
+                responseBody.write(body);
+            }
+        });
+        server.start();
+        try {
+            String endpoint = "http://127.0.0.1:" + server.getAddress().getPort() + "/xxe.xml";
+            String body = """
+                    <?xml version="1.0" encoding="UTF-8"?>
+                    <!DOCTYPE metadata [
+                      <!ENTITY xxe SYSTEM "%s">
+                    ]>
+                    <metadata>
+                      <groupId>com.example</groupId>
+                      <artifactId>demo</artifactId>
+                      <versioning>
+                        <latest>&xxe;</latest>
+                      </versioning>
+                    </metadata>
+                    """.formatted(endpoint);
+            Optional<String> latest = checker.parseLatestVersion(body);
+            assertTrue(latest.isEmpty());
+            assertFalse(latest.orElse("").contains("SENTINEL_HTTP_ENTITY_BODY"));
+            // External resolution was never attempted: the test-only endpoint
+            // must not receive a single request.
+            assertEquals(0, hits.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void failsGracefullyOnTruncatedMetadata() {
+        assertTrue(checker.parseLatestVersion(
+                "<metadata><versioning><release>1.0.0</release>").isEmpty());
     }
 }

@@ -21,6 +21,9 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import javax.xml.stream.XMLInputFactory;
+import javax.xml.stream.XMLStreamException;
+import javax.xml.stream.XMLStreamReader;
 
 /**
  * Parses an actual Maven {@code pom.xml} using Apache Maven's {@link MavenXpp3Reader}
@@ -102,6 +105,9 @@ public class PomAnalyzer {
         if (pomContent == null || pomContent.isBlank()) {
             throw new PomParseException("pom.xml content is empty");
         }
+        // XXE guard: reject documents that carry a DTD before they reach the
+        // Maven model reader (see rejectDtdAndExternalEntities).
+        rejectDtdAndExternalEntities(pomContent);
         Model model;
         try {
             MavenXpp3Reader reader = new MavenXpp3Reader();
@@ -180,6 +186,48 @@ public class PomAnalyzer {
 
         return new PomAnalysis(groupId, artifactId, version, model.getPackaging(),
                 model.getName() != null ? model.getName() : artifactId, parent, deps);
+    }
+
+    /**
+     * XXE guard: parses the document once with a StAX parser that has DTD
+     * processing and external entity resolution disabled, so a DOCTYPE
+     * declaration (the only way to introduce internal or external entities)
+     * fails here with the existing {@link PomParseException} mechanism instead
+     * of ever reaching the Maven model reader. Uses the standard
+     * {@code javax.xml.stream} security properties — no string/regex filtering.
+     */
+    private void rejectDtdAndExternalEntities(String pomContent) {
+        XMLInputFactory factory = XMLInputFactory.newInstance();
+        try {
+            // Never process DTDs: rejects DOCTYPE and entity declarations outright.
+            factory.setProperty(XMLInputFactory.SUPPORT_DTD, false);
+            // Never resolve external entities: no file:// or http:// access.
+            factory.setProperty(XMLInputFactory.IS_SUPPORTING_EXTERNAL_ENTITIES, false);
+            // Match MavenXpp3Reader's non-namespace-aware parsing so the guard
+            // accepts exactly the documents the Maven reader accepts.
+            factory.setProperty(XMLInputFactory.IS_NAMESPACE_AWARE, false);
+        } catch (IllegalArgumentException e) {
+            // Fail closed: never parse with a factory that cannot honour the settings.
+            throw new IllegalStateException(
+                    "XML parser does not support the required XXE protections", e);
+        }
+        try {
+            XMLStreamReader reader = factory.createXMLStreamReader(new StringReader(pomContent));
+            try {
+                while (reader.hasNext()) {
+                    reader.next();
+                }
+            } finally {
+                reader.close();
+            }
+        } catch (XMLStreamException e) {
+            String detail = e.getMessage();
+            if (detail == null || detail.isBlank()) {
+                detail = "invalid XML";
+            }
+            throw new PomParseException(
+                    "Failed to parse pom.xml: " + detail.replaceAll("\\s+", " ").trim(), e);
+        }
     }
 
     private Map<String, String> buildPropertyMap(Model model) {

@@ -19,6 +19,7 @@ import org.springframework.web.client.RestTemplate;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Optional;
+import javax.xml.stream.XMLInputFactory;
 
 /**
  * Resolves the latest available version of a Maven artifact from a remote repository
@@ -34,7 +35,7 @@ public class VersionChecker {
     private static final Logger log = LoggerFactory.getLogger(VersionChecker.class);
 
     private final RestTemplate restTemplate;
-    private final XmlMapper xmlMapper = new XmlMapper();
+    private final XmlMapper xmlMapper = createHardenedXmlMapper();
 
     @Value("${dependencyx.repository.url:https://repo1.maven.org/maven2}")
     private String repositoryUrl;
@@ -49,6 +50,29 @@ public class VersionChecker {
                 .filter(c -> c instanceof StringHttpMessageConverter)
                 .map(c -> (StringHttpMessageConverter) c)
                 .forEach(c -> c.setDefaultCharset(StandardCharsets.UTF_8));
+    }
+
+    /**
+     * Builds the metadata mapper on a StAX factory with DTD processing and
+     * external entity resolution disabled (standard {@code javax.xml.stream}
+     * security properties), so a malicious {@code maven-metadata.xml} cannot
+     * read local files or reach the network. Documents that still fail to parse
+     * degrade to {@code Optional.empty()} via {@link #parseLatestVersion(String)}.
+     */
+    private static XmlMapper createHardenedXmlMapper() {
+        XmlMapper mapper = new XmlMapper();
+        XMLInputFactory factory = mapper.getFactory().getXMLInputFactory();
+        try {
+            // Never process DTDs: rejects DOCTYPE and entity declarations outright.
+            factory.setProperty(XMLInputFactory.SUPPORT_DTD, false);
+            // Never resolve external entities: no file:// or http:// access.
+            factory.setProperty(XMLInputFactory.IS_SUPPORTING_EXTERNAL_ENTITIES, false);
+        } catch (IllegalArgumentException e) {
+            // Fail closed: never parse with a factory that cannot honour the settings.
+            throw new IllegalStateException(
+                    "XML parser does not support the required XXE protections", e);
+        }
+        return mapper;
     }
 
     /**
