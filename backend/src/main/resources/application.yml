@@ -11,8 +11,10 @@ spring:
       hibernate.jdbc.lob.non_contextual_creation: true
   servlet:
     multipart:
-      max-file-size: 10MB
-      max-request-size: 10MB
+      # Keep this aligned with PomAnalyzer.MAX_POM_LENGTH and the pomContent
+      # column length so a valid upload can always be persisted.
+      max-file-size: 5000000B
+      max-request-size: 5100000B
 
 dependencyx:
   repository:
@@ -21,7 +23,7 @@ dependencyx:
     # Set to false for fully offline operation (status will be UNKNOWN for all deps).
     enabled: ${DEPENDENCYX_REPOSITORY_ENABLED:true}
   cors:
-    allowed-origins: ${DEPENDENCYX_CORS_ORIGINS:http://localhost:5173,http://localhost:3000,http://localhost:8080}
+    allowed-origins: ${DEPENDENCYX_CORS_ORIGINS:http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,http://127.0.0.1:3000,http://localhost:8080,http://127.0.0.1:8080}
 
 springdoc:
   swagger-ui:
@@ -32,6 +34,11 @@ springdoc:
 
 server:
   port: ${SERVER_PORT:8080}
+  error:
+    # API errors are returned through GlobalExceptionHandler; never leak internals.
+    include-message: never
+    include-stacktrace: never
+    include-binding-errors: never
 
 management:
   endpoints:

@@ -3,16 +3,20 @@ import { render, screen, fireEvent } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import App from '../App';
 
-vi.mock('../api/client', () => ({
-  listProjects: vi.fn().mockResolvedValue([]),
-  getProject: vi.fn(),
-  deleteProject: vi.fn(),
-  refreshProject: vi.fn(),
-  analyzePom: vi.fn(),
-  analyzePomFile: vi.fn(),
-  createProjectFromPom: vi.fn(),
-  createProjectFromFile: vi.fn(),
-}));
+vi.mock('../api/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../api/client')>();
+  return {
+    ...actual,
+    listProjects: vi.fn().mockResolvedValue([]),
+    getProject: vi.fn(),
+    deleteProject: vi.fn(),
+    refreshProject: vi.fn(),
+    analyzePom: vi.fn(),
+    analyzePomFile: vi.fn(),
+    createProjectFromPom: vi.fn(),
+    createProjectFromFile: vi.fn(),
+  };
+});
 
 import * as api from '../api/client';
 
@@ -49,6 +53,16 @@ describe('App shell & routing', () => {
       </MemoryRouter>
     );
     fireEvent.click(screen.getByRole('link', { name: /^Projects$/i }));
-    expect(await screen.findByText(/All analysed projects/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Saved projects/i)).toBeInTheDocument();
+  });
+
+  it('navigates to the About page', async () => {
+    render(
+      <MemoryRouter>
+        <App />
+      </MemoryRouter>
+    );
+    fireEvent.click(screen.getByRole('link', { name: /^About$/i }));
+    expect(await screen.findByText(/What DependencyX does/i)).toBeInTheDocument();
   });
 });

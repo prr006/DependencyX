@@ -4,12 +4,15 @@ import type { ReactNode } from 'react';
 export default function Layout({ children }: { children: ReactNode }) {
   return (
     <div className="app-shell">
+      <a className="skip-link" href="#main-content">
+        Skip to content
+      </a>
       <header className="app-header">
-        <NavLink to="/" className="brand">
-          <span className="brand-mark">DX</span>
+        <NavLink to="/" className="brand" aria-label="DependencyX home">
+          <span className="brand-mark" aria-hidden="true">DX</span>
           <span className="brand-name">DependencyX</span>
         </NavLink>
-        <nav className="app-nav">
+        <nav className="app-nav" aria-label="Primary navigation">
           <NavLink to="/" end className={({ isActive }) => (isActive ? 'active' : '')}>
             Dashboard
           </NavLink>
@@ -24,7 +27,9 @@ export default function Layout({ children }: { children: ReactNode }) {
           </NavLink>
         </nav>
       </header>
-      <main className="app-main">{children}</main>
+      <main className="app-main" id="main-content">
+        {children}
+      </main>
       <footer className="app-footer">
         DependencyX · Maven dependency analysis · Spring Boot + React
       </footer>

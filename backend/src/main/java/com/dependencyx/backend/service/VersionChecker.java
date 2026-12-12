@@ -12,13 +12,13 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.converter.StringHttpMessageConverter;
 import org.springframework.stereotype.Service;
-import org.springframework.web.client.HttpClientErrorException;
-import org.springframework.web.client.ResourceAccessException;
+import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestTemplate;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Optional;
+import java.util.regex.Pattern;
 import javax.xml.stream.XMLInputFactory;
 
 /**
@@ -33,19 +33,20 @@ import javax.xml.stream.XMLInputFactory;
 public class VersionChecker {
 
     private static final Logger log = LoggerFactory.getLogger(VersionChecker.class);
+    private static final Pattern SAFE_COORDINATE = Pattern.compile("[A-Za-z0-9_.+\\-]+");
 
     private final RestTemplate restTemplate;
     private final XmlMapper xmlMapper = createHardenedXmlMapper();
+    private final String repositoryUrl;
+    private final boolean enabled;
 
-    @Value("${dependencyx.repository.url:https://repo1.maven.org/maven2}")
-    private String repositoryUrl;
-
-    /** When false, network lookups are skipped entirely (pure offline mode). */
-    @Value("${dependencyx.repository.enabled:true}")
-    private boolean enabled;
-
-    public VersionChecker(RestTemplate restTemplate) {
+    public VersionChecker(RestTemplate restTemplate,
+                          @Value("${dependencyx.repository.url:https://repo1.maven.org/maven2}")
+                          String repositoryUrl,
+                          @Value("${dependencyx.repository.enabled:true}") boolean enabled) {
         this.restTemplate = restTemplate;
+        this.repositoryUrl = normalizeRepositoryUrl(repositoryUrl);
+        this.enabled = enabled;
         this.restTemplate.getMessageConverters().stream()
                 .filter(c -> c instanceof StringHttpMessageConverter)
                 .map(c -> (StringHttpMessageConverter) c)
@@ -53,11 +54,10 @@ public class VersionChecker {
     }
 
     /**
-     * Builds the metadata mapper on a StAX factory with DTD processing and
-     * external entity resolution disabled (standard {@code javax.xml.stream}
-     * security properties), so a malicious {@code maven-metadata.xml} cannot
-     * read local files or reach the network. Documents that still fail to parse
-     * degrade to {@code Optional.empty()} via {@link #parseLatestVersion(String)}.
+     * Build the XmlMapper used for metadata parsing with DTD support and external
+     * entity resolution disabled, so malicious metadata can neither read local
+     * files nor reach the network. Parsing failures degrade to {@code Optional.empty()}
+     * via the existing catch-all in {@link #parseLatestVersion(String)}.
      */
     private static XmlMapper createHardenedXmlMapper() {
         XmlMapper mapper = new XmlMapper();
@@ -80,24 +80,36 @@ public class VersionChecker {
      *         be resolved.
      */
     public Optional<String> fetchLatestVersion(String groupId, String artifactId) {
-        if (!enabled || groupId == null || artifactId == null) {
+        if (!enabled || isBlank(groupId) || isBlank(artifactId)) {
             return Optional.empty();
         }
-        String url = buildMetadataUrl(groupId, artifactId);
+        String safeGroupId = groupId.trim();
+        String safeArtifactId = artifactId.trim();
+        if (!SAFE_COORDINATE.matcher(safeGroupId).matches()
+                || !SAFE_COORDINATE.matcher(safeArtifactId).matches()) {
+            log.debug("Skipping repository lookup for unsafe coordinates {}:{}",
+                    safeGroupId, safeArtifactId);
+            return Optional.empty();
+        }
+        String url = buildMetadataUrl(safeGroupId, safeArtifactId);
         try {
             String body = restTemplate.getForObject(url, String.class);
             return parseLatestVersion(body);
-        } catch (ResourceAccessException | HttpClientErrorException e) {
-            log.debug("Could not reach repository for {}/{}: {}", groupId, artifactId, e.toString());
+        } catch (RestClientException e) {
+            log.debug("Could not fetch repository metadata for {}:{}: {}",
+                    groupId, artifactId, e.toString());
             return Optional.empty();
         } catch (Exception e) {
-            log.debug("Failed to read metadata for {}/{}: {}", groupId, artifactId, e.toString());
+            log.debug("Failed to read repository metadata for {}:{}: {}",
+                    groupId, artifactId, e.toString());
             return Optional.empty();
         }
     }
 
     /**
-     * Parse a Maven {@code maven-metadata.xml} body and return the latest version.
+     * Parse a Maven {@code maven-metadata.xml} body and return the preferred release.
+     * The {@code release} element is preferred over {@code latest} because {@code latest}
+     * may point at a snapshot. If neither exists, the highest listed version is used.
      * Exposed for unit testing without performing any network access.
      */
     public Optional<String> parseLatestVersion(String body) {
@@ -109,17 +121,15 @@ public class VersionChecker {
             if (metadata.versioning == null) {
                 return Optional.empty();
             }
-            String latest = metadata.versioning.latest;
-            if (latest == null || latest.isBlank()) {
-                latest = metadata.versioning.release;
+            String version = firstNonBlank(
+                    metadata.versioning.release,
+                    metadata.versioning.latest);
+            if (version == null && metadata.versioning.versions != null) {
+                version = VersionComparator.max(metadata.versioning.versions);
             }
-            if ((latest == null || latest.isBlank()) && metadata.versioning.versions != null
-                    && !metadata.versioning.versions.isEmpty()) {
-                latest = VersionComparator.max(metadata.versioning.versions);
-            }
-            return Optional.ofNullable(latest).filter(v -> !v.isBlank());
+            return Optional.ofNullable(version);
         } catch (Exception e) {
-            log.debug("Failed to parse metadata body: {}", e.toString());
+            log.debug("Failed to parse repository metadata: {}", e.toString());
             return Optional.empty();
         }
     }
@@ -129,20 +139,22 @@ public class VersionChecker {
      * upstream version.
      */
     public Evaluation evaluate(String declaredVersion, Optional<String> latest) {
-        if (declaredVersion == null || declaredVersion.contains("${")) {
-            return new Evaluation(DependencyStatus.MANAGED, false, latest.orElse(null), null);
+        String declared = trimToNull(declaredVersion);
+        String latestVersion = latest == null ? null : trimToNull(latest.orElse(null));
+
+        if (declared == null || declared.contains("${")) {
+            return new Evaluation(DependencyStatus.MANAGED, false, latestVersion, null);
         }
-        if (VersionComparator.isSnapshot(declaredVersion)) {
-            return new Evaluation(DependencyStatus.SNAPSHOT, false, latest.orElse(null), null);
+        if (VersionComparator.isSnapshot(declared)) {
+            return new Evaluation(DependencyStatus.SNAPSHOT, false, latestVersion, null);
         }
-        if (latest.isEmpty()) {
+        if (latestVersion == null) {
             return new Evaluation(DependencyStatus.UNKNOWN, false, null, "metadata unavailable");
         }
-        String latestVersion = latest.get();
-        if (declaredVersion.equals(latestVersion)) {
+        if (declared.equals(latestVersion)) {
             return new Evaluation(DependencyStatus.UP_TO_DATE, false, latestVersion, null);
         }
-        if (VersionComparator.isNewer(latestVersion, declaredVersion)) {
+        if (VersionComparator.isNewer(latestVersion, declared)) {
             return new Evaluation(DependencyStatus.OUTDATED, true, latestVersion, null);
         }
         return new Evaluation(DependencyStatus.UP_TO_DATE, false, latestVersion, null);
@@ -151,6 +163,34 @@ public class VersionChecker {
     private String buildMetadataUrl(String groupId, String artifactId) {
         String groupPath = groupId.replace('.', '/');
         return String.format("%s/%s/%s/maven-metadata.xml", repositoryUrl, groupPath, artifactId);
+    }
+
+    private String normalizeRepositoryUrl(String url) {
+        if (url == null || url.isBlank()) {
+            return "https://repo1.maven.org/maven2";
+        }
+        String trimmed = url.trim();
+        while (trimmed.endsWith("/")) {
+            trimmed = trimmed.substring(0, trimmed.length() - 1);
+        }
+        return trimmed;
+    }
+
+    private String firstNonBlank(String first, String second) {
+        String value = trimToNull(first);
+        return value != null ? value : trimToNull(second);
+    }
+
+    private String trimToNull(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    private boolean isBlank(String value) {
+        return value == null || value.isBlank();
     }
 
     public record Evaluation(DependencyStatus status, boolean outdated, String latestVersion, String error) {

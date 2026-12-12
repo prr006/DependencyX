@@ -34,6 +34,20 @@ public class Dependency {
     private String type = "jar";
     private String classifier;
 
+    /**
+     * Whether the dependency is marked {@code <optional>true</optional>} in the pom.
+     *
+     * <p>Deliberately a nullable {@link Boolean}: databases created before this
+     * flag existed are upgraded with {@code ddl-auto: update}, which cannot add
+     * a {@code NOT NULL} column without a default to a non-empty table — the
+     * DDL error is swallowed and every query then fails with
+     * {@code Column "OPTIONAL_DEP" not found}. A nullable column is added
+     * cleanly; legacy rows read back as {@code false} through
+     * {@link #isOptional()}.</p>
+     */
+    @Column(name = "optional_dep")
+    private Boolean optional = false;
+
     /** Category: declared dependency vs build plugin. */
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
@@ -91,6 +105,9 @@ public class Dependency {
 
     public String getClassifier() { return classifier; }
     public void setClassifier(String classifier) { this.classifier = classifier; }
+
+    public boolean isOptional() { return Boolean.TRUE.equals(optional); }
+    public void setOptional(boolean optional) { this.optional = optional; }
 
     public DependencyCategory getCategory() { return category; }
     public void setCategory(DependencyCategory category) { this.category = category; }
