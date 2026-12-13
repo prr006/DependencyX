@@ -16,6 +16,7 @@ import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestTemplate;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.regex.Pattern;
@@ -108,9 +109,19 @@ public class VersionChecker {
 
     /**
      * Parse a Maven {@code maven-metadata.xml} body and return the preferred release.
-     * The {@code release} element is preferred over {@code latest} because {@code latest}
-     * may point at a snapshot. If neither exists, the highest listed version is used.
-     * Exposed for unit testing without performing any network access.
+     *
+     * <p>Stable releases win: the {@code release} element, {@code latest} and every
+     * listed version are filtered through {@link VersionComparator#isPrerelease} and
+     * the greatest stable candidate — ordered by Maven's own comparison — is returned,
+     * so a prerelease such as {@code 5.7-beta1} or {@code 6.2.0-M1} can never shadow
+     * an older stable release. {@code release} is preferred among equal candidates
+     * because {@code latest} may point at a snapshot. Only when the artifact has no
+     * stable version at all does the historical preference apply ({@code release},
+     * then {@code latest}, then the highest listed version); that fallback is also
+     * the natural extension point for a future opt-in setting that deliberately
+     * selects prereleases.</p>
+     *
+     * <p>Exposed for unit testing without performing any network access.</p>
      */
     public Optional<String> parseLatestVersion(String body) {
         if (body == null || body.isBlank()) {
@@ -120,6 +131,10 @@ public class VersionChecker {
             MavenMetadata metadata = xmlMapper.readValue(body, MavenMetadata.class);
             if (metadata.versioning == null) {
                 return Optional.empty();
+            }
+            String stable = selectStableRelease(metadata.versioning);
+            if (stable != null) {
+                return Optional.of(stable);
             }
             String version = firstNonBlank(
                     metadata.versioning.release,
@@ -131,6 +146,36 @@ public class VersionChecker {
         } catch (Exception e) {
             log.debug("Failed to parse repository metadata: {}", e.toString());
             return Optional.empty();
+        }
+    }
+
+    /**
+     * Greatest stable candidate in preference order ({@code release},
+     * {@code latest}, listed versions), or {@code null} when every candidate is
+     * a prerelease.
+     */
+    private String selectStableRelease(MavenMetadata.Versioning versioning) {
+        List<String> candidates = new ArrayList<>();
+        addCandidate(candidates, versioning.release);
+        addCandidate(candidates, versioning.latest);
+        if (versioning.versions != null) {
+            for (String version : versioning.versions) {
+                addCandidate(candidates, version);
+            }
+        }
+        List<String> stable = new ArrayList<>();
+        for (String candidate : candidates) {
+            if (!VersionComparator.isPrerelease(candidate)) {
+                stable.add(candidate);
+            }
+        }
+        return VersionComparator.max(stable);
+    }
+
+    private void addCandidate(List<String> candidates, String version) {
+        String value = trimToNull(version);
+        if (value != null) {
+            candidates.add(value);
         }
     }
 
