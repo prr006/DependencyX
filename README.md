@@ -63,7 +63,7 @@ each artifact against the latest versions published to Maven Central.
 | JDK        | 17+     | Backend (source/target compatibility is 17)   |
 | Maven      | 3.9+    | Backend build/test                            |
 | Node.js    | 22.12+  | Frontend (Vite 8 / Vitest 5)                  |
-| PostgreSQL | 14+     | Production DB (optional — H2 is the default)  |
+| PostgreSQL | 14+     | Default database (H2 via `SPRING_PROFILES_ACTIVE=h2`) |
 | Docker     | 24+     | Optional PostgreSQL container                 |
 
 The backend is validated on Java 25 with Mockito 5.25.0 and Byte Buddy 1.18.17. Those
@@ -74,17 +74,26 @@ Boot 3.2.5 do not support Java 25 class files. Java source/target remains 17.
 
 ## Quick start
 
-### 1. Start the backend with H2 (no external database)
+### 1. Start PostgreSQL, then the backend
 
 ```bash
+docker compose -f docker/docker-compose.yml up -d   # PostgreSQL on localhost:5432
 cd backend
 mvn clean test             # run the backend test suite
-mvn spring-boot:run        # API on http://localhost:8080
+mvn spring-boot:run        # API on http://localhost:8080 (postgres profile)
 ```
 
-The default profile uses an in-memory H2 database and creates the schema on startup.
-The API is available at `http://localhost:8080/api/...`; Swagger UI is at
+The default profile is `postgres` and connects to
+`jdbc:postgresql://localhost:5432/dependencyx` (user/password `dependencyx`) — the
+compose command above provides exactly that database, so no environment variable is
+needed. The API is available at `http://localhost:8080/api/...`; Swagger UI is at
 `http://localhost:8080/swagger-ui.html`.
+
+Prefer no external database? The embedded H2 profile remains a one-liner:
+
+```bash
+SPRING_PROFILES_ACTIVE=h2 mvn spring-boot:run
+```
 
 ### 2. Start the frontend
 
@@ -100,24 +109,13 @@ Vite proxies `/api` requests to `http://localhost:8080`. Open
 `http://localhost:5173`, choose **Analyze**, then paste a pom, upload the sample at
 `examples/sample-pom.xml`, or click **Load example**.
 
-### 3. Optional: PostgreSQL instead of H2
+### 3. PostgreSQL configuration details
+
+The `postgres` profile (the default) is defined in `application-postgres.yml` and
+targets `jdbc:postgresql://localhost:5432/dependencyx` with user/password `dependencyx`.
+Override the connection explicitly when needed:
 
 ```bash
-docker compose -f docker/docker-compose.yml up -d
-```
-
-This starts PostgreSQL on `localhost:5432` with database/user/password `dependencyx`.
-Then start the backend with the `postgres` profile:
-
-```bash
-cd backend
-SPRING_PROFILES_ACTIVE=postgres mvn spring-boot:run
-```
-
-Or pass credentials explicitly:
-
-```bash
-SPRING_PROFILES_ACTIVE=postgres \
 DB_URL=jdbc:postgresql://localhost:5432/dependencyx \
 DB_USERNAME=dependencyx \
 DB_PASSWORD=dependencyx \
@@ -173,7 +171,7 @@ overridden with an environment variable.
 
 | Variable                          | Default                               | Description                                      |
 |-----------------------------------|---------------------------------------|--------------------------------------------------|
-| `SPRING_PROFILES_ACTIVE`          | `h2`                                  | `h2` or `postgres`                               |
+| `SPRING_PROFILES_ACTIVE`          | `postgres`                            | `postgres` (default) or `h2`                   |
 | `SERVER_PORT`                     | `8080`                                | HTTP port                                        |
 | `DB_URL`                          | `jdbc:postgresql://localhost:5432/dependencyx` | JDBC URL (postgres profile)              |
 | `DB_USERNAME` / `DB_PASSWORD`     | `dependencyx`                         | Postgres credentials                             |

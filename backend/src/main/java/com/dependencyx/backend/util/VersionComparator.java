@@ -4,6 +4,7 @@ import org.apache.maven.artifact.versioning.ComparableVersion;
 
 import java.util.List;
 import java.util.Locale;
+import java.util.regex.Pattern;
 
 /**
  * Version ordering backed by Maven's own {@link ComparableVersion}.
@@ -42,6 +43,38 @@ public final class VersionComparator {
             }
         }
         return best;
+    }
+
+    /**
+     * Qualifier-position match for prerelease markers: alpha, beta, milestone
+     * ({@code m} / {@code M1}), RC, CR and SNAPSHOT. A token only counts when it
+     * starts at a qualifier boundary — the start of the version, directly after
+     * a digit, or after {@code -}, {@code .} or {@code _} — and ends at one too,
+     * so words embedded in a version ({@code maven}, {@code build1},
+     * {@code secure}) never match.
+     */
+    private static final Pattern PRERELEASE_QUALIFIER = Pattern.compile(
+            "(?:^|(?<=[0-9])|[-._])"
+                    + "(?:alpha|beta|milestone|rc|cr|snapshot|[abm][0-9]*)"
+                    + "(?=[.-]|$|[0-9])",
+            Pattern.CASE_INSENSITIVE);
+
+    /**
+     * True when {@code version} carries a prerelease qualifier — alpha, beta,
+     * milestone ({@code M1}), RC, CR or SNAPSHOT — in qualifier position.
+     *
+     * <p>The check is deliberately conservative so stable version shapes are
+     * never rejected: {@code 5.4.0}, {@code 2.0.0.RELEASE}, {@code 1.0.0.Final},
+     * {@code 1.0.0-sp1}, {@code 1.0.0-ga} and {@code 2024.1.0} all stay stable.
+     * Single-letter Maven aliases ({@code a} for alpha, {@code b} for beta,
+     * {@code m} for milestone) only count when followed by a digit, which keeps
+     * versions such as {@code 1.0.0-maven} or {@code 2.0-build1} stable.</p>
+     */
+    public static boolean isPrerelease(String version) {
+        if (version == null) {
+            return false;
+        }
+        return PRERELEASE_QUALIFIER.matcher(normalize(version)).find();
     }
 
     public static boolean isSnapshot(String version) {

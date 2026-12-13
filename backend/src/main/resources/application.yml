@@ -2,9 +2,9 @@ spring:
   application:
     name: dependencyx-backend
   profiles:
-    # Default to H2 so the service runs with zero external dependencies.
-    # Use 'postgres' (or set SPRING_PROFILES_ACTIVE=postgres) for production.
-    active: ${SPRING_PROFILES_ACTIVE:h2}
+    # PostgreSQL is the default for normal startup (application-postgres.yml).
+    # Set SPRING_PROFILES_ACTIVE=h2 for the embedded in-memory database.
+    active: ${SPRING_PROFILES_ACTIVE:postgres}
   jpa:
     open-in-view: false
     properties:

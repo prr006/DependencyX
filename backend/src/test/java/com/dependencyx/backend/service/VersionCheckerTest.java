@@ -68,6 +68,132 @@ class VersionCheckerTest {
     }
 
     @Test
+    void prefersLatestStableWhenReleaseIsBeta() {
+        // Apache HttpClient: <release> points at the newest non-snapshot, which
+        // can be a beta; the recommendation must stay on the newest stable.
+        String body = """
+                <metadata>
+                  <groupId>org.apache.httpcomponents.client5</groupId>
+                  <artifactId>httpclient5</artifactId>
+                  <versioning>
+                    <latest>5.7-beta1</latest>
+                    <release>5.7-beta1</release>
+                    <versions>
+                      <version>5.4.1</version>
+                      <version>5.6.1</version>
+                      <version>5.7-beta1</version>
+                    </versions>
+                  </versioning>
+                </metadata>
+                """;
+        assertEquals(Optional.of("5.6.1"), checker.parseLatestVersion(body));
+    }
+
+    @Test
+    void prefersLatestStableWhenReleaseIsMilestone() {
+        // JUnit Jupiter: 6.2.0-M1 outranks 6.1.3 numerically but must not be
+        // recommended when a newer stable exists.
+        String body = """
+                <metadata>
+                  <groupId>org.junit.jupiter</groupId>
+                  <artifactId>junit-jupiter-api</artifactId>
+                  <versioning>
+                    <latest>6.2.0-M1</latest>
+                    <release>6.2.0-M1</release>
+                    <versions>
+                      <version>6.1.2</version>
+                      <version>6.1.3</version>
+                      <version>6.2.0-M1</version>
+                    </versions>
+                  </versioning>
+                </metadata>
+                """;
+        assertEquals(Optional.of("6.1.3"), checker.parseLatestVersion(body));
+    }
+
+    @Test
+    void excludesEveryPrereleaseQualifierClassFromStableSelection() {
+        String body = """
+                <metadata>
+                  <groupId>g</groupId>
+                  <artifactId>a</artifactId>
+                  <versioning>
+                    <release>2.0.0-M1</release>
+                    <versions>
+                      <version>1.0.0-alpha1</version>
+                      <version>1.0.0-beta1</version>
+                      <version>1.0.0-rc1</version>
+                      <version>1.0.0-cr1</version>
+                      <version>1.0.0-SNAPSHOT</version>
+                      <version>2.0.0-M1</version>
+                      <version>1.5.0</version>
+                    </versions>
+                  </versioning>
+                </metadata>
+                """;
+        assertEquals(Optional.of("1.5.0"), checker.parseLatestVersion(body));
+    }
+
+    @Test
+    void stableQualifierReleasesAreSelectedNormally() {
+        // Release-shaped qualifiers must not be filtered out as "prereleases".
+        String body = """
+                <metadata>
+                  <groupId>g</groupId>
+                  <artifactId>a</artifactId>
+                  <versioning>
+                    <release>2.0.0.RELEASE</release>
+                    <versions>
+                      <version>1.0.0</version>
+                      <version>2.0.0.Final</version>
+                      <version>2.0.0.RELEASE</version>
+                    </versions>
+                  </versioning>
+                </metadata>
+                """;
+        assertEquals(Optional.of("2.0.0.RELEASE"), checker.parseLatestVersion(body));
+    }
+
+    @Test
+    void stableReleaseWinsWhenNewerPrereleasesAreListed() {
+        String body = """
+                <metadata>
+                  <groupId>g</groupId>
+                  <artifactId>a</artifactId>
+                  <versioning>
+                    <release>5.6.1</release>
+                    <versions>
+                      <version>5.6.1</version>
+                      <version>5.7-beta1</version>
+                      <version>6.0.0-M1</version>
+                    </versions>
+                  </versioning>
+                </metadata>
+                """;
+        assertEquals(Optional.of("5.6.1"), checker.parseLatestVersion(body));
+    }
+
+    @Test
+    void fallsBackToPrereleaseOnlyWhenNoStableExists() {
+        // An artifact that has never published a stable version keeps the
+        // historical behaviour instead of losing the recommendation entirely.
+        String body = """
+                <metadata>
+                  <groupId>g</groupId>
+                  <artifactId>a</artifactId>
+                  <versioning>
+                    <release>1.0.0-rc1</release>
+                    <versions>
+                      <version>0.9.0-beta2</version>
+                      <version>1.0.0-rc1</version>
+                    </versions>
+                  </versioning>
+                </metadata>
+                """;
+        assertEquals(Optional.of("1.0.0-rc1"), checker.parseLatestVersion(body));
+    }
+
+    @Test
     void fallsBackToVersionListWhenLatestAndReleaseMissing() {
         String body = """
                 <metadata>
